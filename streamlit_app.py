@@ -2659,54 +2659,9 @@ def _calls_data():
     except Exception as e:
         log.warning("calls desde Supabase: %s — fallback a xlsx", e)
 
-    # ── Fallback: read local xlsx ────────────────────────────────────────
-    try:
-        candidates = list(Path(DATA_DIR).glob("Users_Dashboard*.xlsx"))
-        if not candidates:
-            return supabase_df, supabase_meta
-        fp = str(sorted(candidates, key=lambda x: x.stat().st_mtime, reverse=True)[0])
-
-        raw = pd.read_excel(fp, sheet_name="Table_Table", header=None, dtype=str)
-
-        period_start = period_end = None
-        try:
-            period_start = pd.to_datetime(raw.iat[3, 1], errors="coerce")
-            period_end   = pd.to_datetime(raw.iat[3, 2], errors="coerce")
-        except Exception:
-            pass
-
-        df = raw.iloc[11:].reset_index(drop=True)
-        df.columns = ["Name", "Ext", "Total Calls", "Avg Daily",
-                      "Inbound", "Outbound", "Missed with VM", "_extra"]
-        df = df[["Name", "Ext", "Total Calls", "Avg Daily", "Inbound", "Outbound", "Missed with VM"]]
-
-        for col in ["Total Calls", "Avg Daily", "Inbound", "Outbound", "Missed with VM"]:
-            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
-
-        df = df[df["Name"].notna() & (df["Name"].astype(str).str.strip() != "")]
-        df["Name"] = df["Name"].astype(str).str.strip()
-        df["Missed VM %"] = (
-            (df["Missed with VM"] / df["Inbound"].replace(0, float("nan"))) * 100
-        ).fillna(0).round(1)
-
-        meta = {"start": period_start, "end": period_end}
-        local_df = df.sort_values("Total Calls", ascending=False).reset_index(drop=True)
-
-        # Prefer the source with the newest reporting end date. Previously a
-        # valid but stale Supabase snapshot prevented the freshly downloaded
-        # Users_Dashboard workbook from being used.
-        supabase_end = pd.to_datetime(
-            (supabase_meta or {}).get("end"), errors="coerce"
-        )
-        local_end = pd.to_datetime(period_end, errors="coerce")
-        if supabase_df is None or pd.isna(supabase_end) or (
-            not pd.isna(local_end) and local_end > supabase_end
-        ):
-            return local_df, meta
-        return supabase_df, supabase_meta
-    except Exception as e:
-        log.error("Users_Dashboard XLSX: %s", e)
-        return supabase_df, supabase_meta
+    # Calls come only from Supabase (RingCentral Call Records ETL). The old
+    # local Users_Dashboard fallback counted rings as inbound calls.
+    return supabase_df, supabase_meta
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -2729,84 +2684,6 @@ def _daily_call_dates() -> list[str]:
 @st.cache_data(ttl=300, show_spinner=False)
 def _daily_calls_data(call_date: str):
     """Loads one daily summary row and its per-agent detail from Supabase."""
-    # Prefer an exact-date local RingCentral workbook when the daily download
-    # is present. This also provides a safe fallback when the Supabase ETL
-    # parsed the wrong worksheet or stored incomplete per-agent rows.
-    try:
-        app_dir = Path(__file__).resolve().parent
-        search_dirs = [
-            Path(DATA_DIR),
-            Path(DATA_DIR) / "data" / "raw",
-            app_dir / "data" / "raw",
-        ]
-        candidates_by_path = {}
-        for search_dir in search_dirs:
-            for candidate in search_dir.glob("daily_calls*.xlsx"):
-                candidates_by_path[str(candidate.resolve())] = candidate
-        candidates = sorted(
-            candidates_by_path.values(),
-            key=lambda x: x.stat().st_mtime,
-            reverse=True,
-        )
-        for fp in candidates:
-            raw = pd.read_excel(fp, sheet_name="Table_Table", header=None, dtype=str)
-            report_date = pd.to_datetime(raw.iat[3, 1], errors="coerce")
-            if pd.isna(report_date) or report_date.date().isoformat() != str(call_date):
-                continue
-
-            header_idx = None
-            for idx, row in raw.iterrows():
-                values = [str(value).strip() for value in row.tolist()]
-                if "Name" in values and "Total Calls" in values:
-                    header_idx = idx
-                    break
-            if header_idx is None:
-                continue
-
-            local_df = raw.iloc[header_idx + 2:, :7].copy()
-            local_df.columns = [
-                "Name", "Ext", "Total Calls", "Avg Daily",
-                "Inbound", "Outbound", "Missed with VM",
-            ]
-            local_df["Name"] = local_df["Name"].fillna("").astype(str).str.strip()
-            local_df = local_df[local_df["Name"] != ""].copy()
-            for col in ["Total Calls", "Avg Daily", "Inbound", "Outbound", "Missed with VM"]:
-                local_df[col] = pd.to_numeric(local_df[col], errors="coerce").fillna(0)
-            for col in ["Total Calls", "Inbound", "Outbound", "Missed with VM"]:
-                local_df[col] = local_df[col].astype(int)
-            local_df["Missed VM %"] = (
-                local_df["Missed with VM"]
-                / local_df["Inbound"].replace(0, float("nan"))
-                * 100
-            ).fillna(0).round(1)
-
-            local_summary = {}
-            try:
-                kpi_raw = pd.read_excel(fp, sheet_name="KPI_KPI")
-                kpi_map = dict(zip(kpi_raw["KPI Name"], kpi_raw["Numbers"]))
-                local_summary = {
-                    "total_calls": pd.to_numeric(kpi_map.get("# Total Calls"), errors="coerce"),
-                    "inbound": pd.to_numeric(kpi_map.get("# Inbound"), errors="coerce"),
-                    "outbound": pd.to_numeric(kpi_map.get("# Outbound"), errors="coerce"),
-                    "missed_vm": pd.to_numeric(kpi_map.get("# Missed with VM"), errors="coerce"),
-                }
-                _duration = pd.to_timedelta(
-                    str(kpi_map.get("Avg. Handle Time", "0:00:00")),
-                    errors="coerce",
-                )
-                local_summary["avg_duration_seconds"] = (
-                    float(_duration.total_seconds()) if not pd.isna(_duration) else 0.0
-                )
-            except Exception as e:
-                log.warning("daily calls KPI workbook parse failed for %s: %s", fp, e)
-
-            return (
-                local_df.sort_values("Total Calls", ascending=False).reset_index(drop=True),
-                local_summary,
-            )
-    except Exception as e:
-        log.warning("daily calls local workbook fallback failed for %s: %s", call_date, e)
-
     try:
         summary_rows = (
             supabase.table("daily_calls_summary")
@@ -4265,9 +4142,6 @@ Generated {_ah_date} · {COMPANY} Executive Dashboard
             (f"Applications Received", _apps_count,       "#2563EB"),
         ]
         if df_calls is not None and len(df_calls) > 0:
-            _inb_s  = df_calls[df_calls["Total Calls"] > 0]["Inbound"].sum()
-            _vmb_s  = df_calls[df_calls["Total Calls"] > 0]["Missed with VM"].sum()
-            _mbp    = round(_vmb_s / _inb_s * 100, 1) if _inb_s > 0 else 0
             _calls_period = ""
             if calls_meta and calls_meta.get("start") and calls_meta.get("end"):
                 _cs = calls_meta["start"]
@@ -4275,7 +4149,6 @@ Generated {_ah_date} · {COMPANY} Executive Dashboard
                 _calls_period = f"{_cs.strftime('%b')} {_cs.day}–{_ce.day}" if _cs.month == _ce.month else f"{_cs.strftime('%b')} {_cs.day}–{_ce.strftime('%b')} {_ce.day}"
             _week  += [
                 (f"Calls handled{_calls_period}", int(df_calls["Total Calls"].sum()), "#1B4FD8"),
-                ("Missed call rate",              f"{_mbp}%", "#DC2626" if _mbp > 5 else "#059669"),
             ]
         for label, val, color in _week:
             st.markdown(
@@ -4579,8 +4452,7 @@ Generated {_ah_date} · {COMPANY} Executive Dashboard
         _tc_total = int(_df_phone["Total Calls"].sum()) if "Total Calls" in _df_phone.columns else 0
         _tc_in    = int(_df_phone["Inbound"].sum())     if "Inbound"     in _df_phone.columns else 0
         _tc_out   = int(_df_phone["Outbound"].sum())    if "Outbound"    in _df_phone.columns else 0
-        _tc_miss  = int(_df_phone["Missed with VM"].sum()) if "Missed with VM" in _df_phone.columns else 0
-        _tc_miss_pct = round(_tc_miss / _tc_in * 100, 1) if _tc_in > 0 else 0.0
+        _tc_agents = int(len(_df_phone))
 
         _calls_period_lbl = ""
         if calls_meta and calls_meta.get("start") and calls_meta.get("end"):
@@ -4592,20 +4464,13 @@ Generated {_ah_date} · {COMPANY} Executive Dashboard
             else:
                 _calls_period_lbl = f" · {_cs.strftime('%b')} {_cs.day}, {_cs.year}–{_ce.strftime('%b')} {_ce.day}, {_ce.year}"
 
-        _cc1, _cc2, _cc3, _cc4 = st.columns(4)
+        _cc1, _cc2, _cc3 = st.columns(3)
         with _cc1:
-            st.markdown(kpi("Total Calls" + _calls_period_lbl, f"{_tc_total:,}", sub="Phone team combined"), unsafe_allow_html=True)
+            st.markdown(kpi("Total Calls" + _calls_period_lbl, f"{_tc_total:,}", sub=f"Phone team · {_tc_agents} agents"), unsafe_allow_html=True)
         with _cc2:
-            st.markdown(kpi("Inbound", f"{_tc_in:,}", sub=f"{round(_tc_in/_tc_total*100) if _tc_total else 0}% of total"), unsafe_allow_html=True)
+            st.markdown(kpi("Inbound Answered", f"{_tc_in:,}", sub=f"{round(_tc_in/_tc_total*100) if _tc_total else 0}% of total"), unsafe_allow_html=True)
         with _cc3:
             st.markdown(kpi("Outbound", f"{_tc_out:,}", sub=f"{round(_tc_out/_tc_total*100) if _tc_total else 0}% of total"), unsafe_allow_html=True)
-        with _cc4:
-            st.markdown(kpi(
-                "Missed / VM",
-                f"{_tc_miss_pct:.1f}%",
-                status="bad" if _tc_miss_pct > 10 else "warn" if _tc_miss_pct > 5 else "good",
-                sub=f"{_tc_miss:,} calls missed with voicemail"
-            ), unsafe_allow_html=True)
 
         # Per-agent breakdown chart (phone team only, sorted by total)
         _calls_chart_df = _df_phone.copy()
@@ -4625,13 +4490,6 @@ Generated {_ah_date} · {COMPANY} Executive Dashboard
                     orientation="h", name="Outbound",
                     marker_color="#059669",
                     hovertemplate="<b>%{y}</b><br>Outbound: %{x:,}<extra></extra>",
-                ))
-            if "Missed with VM" in _calls_chart_df.columns:
-                _ca_fig.add_trace(go.Bar(
-                    y=_calls_chart_df["Name"], x=_calls_chart_df["Missed with VM"],
-                    orientation="h", name="Missed / VM",
-                    marker_color="#DC2626",
-                    hovertemplate="<b>%{y}</b><br>Missed w/ VM: %{x:,}<extra></extra>",
                 ))
             _ca_fig.update_layout(
                 barmode="stack",
@@ -7705,9 +7563,9 @@ elif st.session_state.page == "Calls":
     n_agents = len(df_active)
 
     if is_daily_view:
-        c1, c2, c3, c4, c5 = st.columns(5)
+        c1, c2, c3, c5 = st.columns(4)
     else:
-        c1, c2, c3, c4 = st.columns(4)
+        c1, c2, c3 = st.columns(3)
 
     with c1:
         st.markdown(
@@ -7721,7 +7579,7 @@ elif st.session_state.page == "Calls":
     with c2:
         st.markdown(
             kpi(
-                "Inbound",
+                "Inbound Answered",
                 f"{total_inbound:,}",
                 sub=f"{round(total_inbound / total_calls * 100, 1) if total_calls else 0}% of total",
             ),
@@ -7736,17 +7594,6 @@ elif st.session_state.page == "Calls":
             ),
             unsafe_allow_html=True,
         )
-    with c4:
-        st.markdown(
-            kpi(
-                "Missed with VM",
-                f"{total_missed:,}",
-                sub=f"{missed_pct}% of inbound calls",
-                status="warn" if missed_pct > 5 else "good",
-            ),
-            unsafe_allow_html=True,
-        )
-
     if is_daily_view:
         avg_handle_seconds = daily_summary.get("avg_duration_seconds", 0)
         with c5:
@@ -7791,13 +7638,13 @@ elif st.session_state.page == "Calls":
         st.plotly_chart(fig_calls, width="stretch")
 
     with col_r:
-        section("Inbound vs Outbound by Agent (Top 15)")
+        section("Inbound Answered vs Outbound by Agent (Top 15)")
         df_top15 = df_active.head(15).sort_values("Inbound")
         fig_io = go.Figure()
         fig_io.add_trace(go.Bar(
             y=df_top15["Name"],
             x=df_top15["Inbound"],
-            name="Inbound",
+            name="Inbound answered",
             orientation="h",
             marker_color="#3B82F6",
         ))
@@ -7821,67 +7668,6 @@ elif st.session_state.page == "Calls":
         )
         st.plotly_chart(fig_io, width="stretch")
 
-    # ── Missed VM rate ────────────────────────────────────────────────────
-    section("Missed with VM Rate by Agent  (inbound calls only)")
-
-    def _vm_color(p):
-        if p > 15:
-            return "#7F1D1D"
-        if p > 10:
-            return "#9F1239"
-        if p > 5:
-            return "#B45309"
-        return "#1E40AF"
-
-    df_miss = df_active[df_active["Inbound"] > 0].copy()
-    df_miss = df_miss.sort_values("Missed VM %", ascending=False)
-
-    if df_miss.empty:
-        st.info("No inbound calls are available for the missed-call chart.")
-    else:
-        bar_colors_miss = [_vm_color(p) for p in df_miss["Missed VM %"]]
-        st.markdown(
-            '<p style="font-size:11px;color:#6B7280;margin-bottom:6px;">'
-            '<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#1E40AF;margin-right:4px;vertical-align:middle;"></span>On target (≤5%) &nbsp;'
-            '<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#B45309;margin-right:4px;vertical-align:middle;"></span>Above threshold (5–10%) &nbsp;'
-            '<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#9F1239;margin-right:4px;vertical-align:middle;"></span>High (10–15%) &nbsp;'
-            '<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#7F1D1D;margin-right:4px;vertical-align:middle;"></span>Critical (&gt;15%)'
-            '</p>',
-            unsafe_allow_html=True,
-        )
-        fig_miss = go.Figure(go.Bar(
-            y=df_miss["Name"],
-            x=df_miss["Missed VM %"],
-            orientation="h",
-            marker=dict(color=bar_colors_miss, opacity=0.88),
-            text=df_miss["Missed VM %"].map(lambda x: f"{x:.1f}%"),
-            textposition="outside",
-            textfont=dict(size=11, color="#374151"),
-        ))
-        fig_miss.add_vline(
-            x=5,
-            line_dash="dot",
-            line_color="#6B7280",
-            annotation_text="5% target",
-            annotation_position="top right",
-            annotation_font=dict(size=10, color="#6B7280"),
-        )
-        fig_miss.update_layout(
-            template="dfm",
-            height=max(280, len(df_miss) * 26 + 60),
-            xaxis=dict(
-                title="Missed with VM %",
-                ticksuffix="%",
-                gridcolor="#F1F5F9",
-                tickfont=dict(size=11),
-            ),
-            yaxis=dict(title="", tickfont=dict(size=11), autorange="reversed"),
-            paper_bgcolor="#FFFFFF",
-            plot_bgcolor="#FFFFFF",
-            margin=dict(l=0, r=80, t=10, b=30),
-        )
-        st.plotly_chart(fig_miss, width="stretch")
-
     # ── Detail table ──────────────────────────────────────────────────────
     section("Agent Call Detail")
 
@@ -7897,14 +7683,11 @@ elif st.session_state.page == "Calls":
         .map(lambda x: f"{x:.0f}")
     )
 
-    df_tbl["Missed VM %"] = (
-        pd.to_numeric(
-            df_tbl["Missed VM %"],
-            errors="coerce"
-        )
-        .fillna(0)
-        .map(lambda x: f"{x:.1f}%")
-    )
+    df_tbl = df_tbl.drop(
+        columns=["Missed with VM", "Missed VM %", "id", "snapshot_date",
+                 "period_start", "period_end", "created_at", "call_date"],
+        errors="ignore",
+    ).rename(columns={"Inbound": "Inbound Answered"})
 
     c_ct, c_dct = st.columns([5, 1])
     with c_ct:

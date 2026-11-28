@@ -200,6 +200,8 @@ def get_ringcentral_output_filename(html: str) -> str:
 
     - Subscription name: pbi         -> Users_Dashboard.xlsx
     - Subscription name: daily calls -> daily_calls.xlsx
+    - Subscription name with "record" (+ "daily") -> Call_Records_daily.xlsx
+    - Subscription name with "record"            -> Call_Records_Dashboard.xlsx
     """
     if not html:
         raise ValueError(
@@ -231,6 +233,13 @@ def get_ringcentral_output_filename(html: str) -> str:
 
     if subscription_name == "daily calls":
         return "daily_calls.xlsx"
+
+    # Call Records reports (one row per call). A subscription whose name has
+    # "daily" is the one-day file; any other is the month-to-date file.
+    if "record" in subscription_name:
+        if "daily" in subscription_name:
+            return "Call_Records_daily.xlsx"
+        return "Call_Records_Dashboard.xlsx"
 
     raise ValueError(
         f"Suscripción de RingCentral no reconocida: {subscription_name}"

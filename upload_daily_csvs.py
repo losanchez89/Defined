@@ -5,8 +5,7 @@ from streamlit import status
 from supabase_client import supabase
 import os
 import glob
-from etl.upload_daily_calls_summary import upload_daily_calls_summary
-from etl.upload_daily_calls_users import upload_daily_calls_users
+from etl.upload_call_records import upload_call_records
 from etl.upload_vacancy_detail_non_revenue import (
     upload_vacancy_detail_non_revenue,
 )
@@ -1157,12 +1156,11 @@ if __name__ == "__main__":
     print("\n========== AGED RECEIVABLE ==========")
     upload_aged_receivable()
 
-    print("\n========== CALLS (OVERALL) ==========")
-    upload_calls()
-
-    print("\n========== DAILY CALLS ==========")
-    upload_daily_calls_summary()
-    upload_daily_calls_users()
+    print("\n========== CALLS (RingCentral Call Records) ==========")
+    try:
+        upload_call_records(SNAPSHOT_DATE)
+    except Exception as exc:
+        print(f"Calls not updated: {exc}")
 
     print("\n========== LEADS ==========")
     upload_leads()

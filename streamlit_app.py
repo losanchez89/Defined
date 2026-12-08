@@ -3873,6 +3873,34 @@ if st.session_state.page == "All Hands":
   </div>
 </div>
 
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:16px;">
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Top 5 Inbound</th>
+          <th>Inbound Calls</th>
+        </tr>
+      </thead>
+      <tbody>{_inbound_rows_html}</tbody>
+    </table>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Top 5 Outbound</th>
+          <th>Outbound Calls</th>
+        </tr>
+      </thead>
+      <tbody>{_outbound_rows_html}</tbody>
+    </table>
+  </div>
+
+</div>
+
 <h2>Top 5 Delinquent Properties</h2>
 <div class="section-note">Compared with {_ah_prev_period.to_timestamp().strftime('%B %Y')} · Lower balance is better</div>
 <div class="table-wrap">

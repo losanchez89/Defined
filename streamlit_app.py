@@ -787,7 +787,7 @@ def load_config() -> dict:
         },
         "phone_team": [
             "Chonalyn", "Nichole", "Alejandro", "Andrea",
-            "Norman", "Inés", "Ines", "Lorena", "Carmen",
+            "Norman", "Inés", "Ines", "Carmen",
             "Laura", "Sergei", "Frank Muller", "Carla Higueras", "Victor Hurtado"
         ],
     }
